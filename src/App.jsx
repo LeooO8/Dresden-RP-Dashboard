@@ -257,6 +257,7 @@ const LOG_META = {
 const NAV = [
   { key: "dashboard", label: "Übersicht", icon: LayoutDashboard },
   { key: "teamconsole", label: "Team-Konsole", icon: Headphones },
+  { key: "moderation", label: "Moderation", icon: Shield },
   { key: "kennzahlen", label: "Kennzahlen", icon: BarChart3 },
   { key: "bank", label: "Bank-System", icon: Landmark },
   { key: "shop", label: "Shop-System", icon: ShoppingBag },
@@ -293,6 +294,7 @@ const NAV_TEAM = [
   { key: "teamconsole", label: "Team-Übersicht", icon: LayoutDashboard },
   { key: "tickets", label: "Support-Tickets", icon: Ticket },
   { key: "members", label: "Mitglieder", icon: Users },
+  { key: "moderation", label: "Moderation", icon: Shield },
   { key: "ausweise", label: "Ausweise", icon: Contact },
   { key: "todo", label: "To-Do-Liste", icon: ListChecks },
   { key: "logs", label: "Audit Logs", icon: ScrollText },
@@ -2079,12 +2081,44 @@ function TodoSection() {
   );
 }
 
+/* Wer bearbeitet ein Ticket? KI-Assistent (Bot), ein Teammitglied (mit Rolle) oder noch niemand - und wurde das Team gerufen? */
+function ticketHandlerShort(t) {
+  const h = t.handler;
+  if (!h) return "";
+  if (h.type === "team") return ` | 👤 ${h.name}${h.role ? ` (${ROLE_LABEL[h.role] || h.role})` : ""}`;
+  if (h.type === "bot") return " | 🤖 KI-Assistent";
+  if (h.type === "uebergeben") return " | ⏳ An Team übergeben";
+  return "";
+}
+
+function TicketHandler({ t }) {
+  const h = t.handler || { type: "keiner" };
+  if (h.type === "team") {
+    return (
+      <span title={h.reason || "Von einem Teammitglied übernommen"} style={{ whiteSpace: "nowrap" }}>
+        <Badge color={C.cyan}>👤 {h.name}</Badge>
+        {h.role && <span style={{ fontSize: 11, color: C.muted, marginLeft: 6 }}>{ROLE_LABEL[h.role] || h.role}</span>}
+      </span>
+    );
+  }
+  if (h.type === "bot") return <span style={{ whiteSpace: "nowrap" }} title={`${t.ai_replies || 0} Antworten des KI-Assistenten`}><Badge color={C.gold}>🤖 KI-Assistent</Badge></span>;
+  if (h.type === "uebergeben") return <span style={{ whiteSpace: "nowrap" }} title={h.reason || "KI abgeschaltet"}><Badge color={C.orange}>⏳ An Team übergeben</Badge></span>;
+  return <span style={{ color: C.muted }}>—</span>;
+}
+
+function TicketCalled({ t }) {
+  if (!t.team_called_at) return <span style={{ color: C.muted }}>—</span>;
+  const when = new Date(t.team_called_at.endsWith("Z") || t.team_called_at.includes("+") ? t.team_called_at : t.team_called_at + "Z").toLocaleString("de-DE");
+  return <span style={{ whiteSpace: "nowrap" }} title={`Team gerufen am ${when}`}><Badge color={C.pink}>📣 {agoText(t.team_called_at)}</Badge></span>;
+}
+
 function TicketsSection() {
   const { live } = useLive();
   const { toast, confirm } = useDialog();
   const [tickets, setTickets] = useState([]);
   const [filter, setFilter] = useState("offen");
   const [search, setSearch] = useState("");
+  const [handling, setHandling] = useState("alle");
 
   const refresh = () => apiGet("/api/tickets").then(setTickets).catch(() => {});
 
@@ -2102,6 +2136,7 @@ function TicketsSection() {
 
   const filtered = tickets
     .filter((t) => filter === "alle" ? true : t.status === filter)
+    .filter((t) => handling === "alle" ? true : handling === "gerufen" ? !!t.team_called_at : t.handler?.type === handling)
     .filter((t) => {
       const q = search.trim().toLowerCase();
       if (!q) return true;
@@ -2138,14 +2173,26 @@ function TicketsSection() {
           />
         </div>
       </div>
+      <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ fontSize: 11.5, color: C.muted, marginRight: 4 }}>Bearbeitung:</span>
+        {[["alle", "Alle"], ["bot", "🤖 KI-Assistent"], ["team", "👤 Teammitglied"], ["uebergeben", "⏳ An Team übergeben"], ["gerufen", "📣 Team gerufen"]].map(([k, l]) => {
+          const count = tickets.filter((t) => t.status === "offen" && (k === "alle" ? true : k === "gerufen" ? !!t.team_called_at : t.handler?.type === k)).length;
+          return (
+            <button key={k} onClick={() => setHandling(k)} title="Anzahl offener Tickets"
+              style={{ padding: "5px 11px", borderRadius: 99, fontSize: 12, cursor: "pointer", border: `1px solid ${handling === k ? C.gold : C.border}`, background: handling === k ? `${C.gold}14` : "transparent", color: handling === k ? C.gold : C.muted }}>
+              {l} <b style={{ marginLeft: 4 }}>{count}</b>
+            </button>
+          );
+        })}
+      </div>
       <Panel style={{ padding: 0, overflowX: "auto" }}>
         {filtered.length === 0 ? (
           <div style={{ padding: 18, fontSize: 13, color: C.muted }}>Keine Tickets in dieser Ansicht.</div>
         ) : (
-          <table style={{ width: "100%", minWidth: 560, borderCollapse: "collapse" }}>
+          <table style={{ width: "100%", minWidth: 900, borderCollapse: "collapse" }}>
             <thead>
               <tr>
-                <Th>Fall-ID</Th><Th>Nutzer</Th><Th>Kategorie</Th><Th>Betreff</Th><Th>Status</Th><Th>Beansprucht</Th><Th>Bewertung</Th><Th>Erstellt</Th><Th align="right">Aktion</Th>
+                <Th>Fall-ID</Th><Th>Nutzer</Th><Th>Kategorie</Th><Th>Betreff</Th><Th>Status</Th><Th>Bearbeitung</Th><Th>Team gerufen</Th><Th>Bewertung</Th><Th>Erstellt</Th><Th align="right">Aktion</Th>
               </tr>
             </thead>
             <tbody>
@@ -2160,7 +2207,7 @@ function TicketsSection() {
                       <StatusDot status={t.status === "offen" ? "online" : "offline"} /> {t.status === "offen" ? "Offen" : "Geschlossen"}
                     </Badge>
                   </Td>
-                  <Td style={{ color: C.muted }}>{t.claimed_by || "—"}</Td>
+                  <Td><TicketHandler t={t} /></Td><Td><TicketCalled t={t} /></Td>
                   <Td>{t.feedback_rating ? "⭐".repeat(t.feedback_rating) : <span style={{ color: C.muted }}>—</span>}</Td>
                   <Td>{t.created_at ? new Date(t.created_at).toLocaleString("de-DE") : "—"}</Td>
                   <Td align="right">
@@ -2872,7 +2919,7 @@ function HomeMessage({ eyebrow, title, children }) {
   );
 }
 
-function HomeStat({ icon: Icon, label, value, sub, accent = C.gold }) {
+function HomeStat({ icon: Icon, label, value, sub, accent = C.gold, delta, spark }) {
   return (
     <Panel hover style={{ padding: 18, flex: 1, minWidth: 170 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
@@ -2885,6 +2932,16 @@ function HomeStat({ icon: Icon, label, value, sub, accent = C.gold }) {
         </div>
       </div>
       {sub && <div style={{ fontSize: 12, color: C.muted, marginTop: 10 }}>{sub}</div>}
+      {spark !== undefined && (
+        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 8, marginTop: 10 }}>
+          {typeof delta === "number" ? (
+            <span style={{ fontSize: 11.5, color: delta > 0 ? C.green : delta < 0 ? C.red : C.muted, display: "flex", alignItems: "center", gap: 2, whiteSpace: "nowrap" }}>
+              {delta > 0 && <ArrowUpRight size={12} />}{delta < 0 && <ArrowDownRight size={12} />}{delta > 0 ? "+" : ""}{delta} diese Woche
+            </span>
+          ) : <span />}
+          <div style={{ width: 90 }}><Sparkline data={spark} color={accent} /></div>
+        </div>
+      )}
     </Panel>
   );
 }
@@ -2936,6 +2993,7 @@ const MODULE_INFO = {
   tickets: [Ticket, "Support-Anfragen bearbeiten"],
   advent: [CalendarDays, "Täglich ein Türchen im Dezember"],
   serverstat: [Activity, "Status und Spieler des Roblox-Servers"],
+  moderation: [Shield, "Warnen, Kicken und Bannen"],
 };
 
 function ConnectedOverview() {
@@ -3035,6 +3093,7 @@ function DashboardRouter() {
 function TeamConsole() {
   const { live, role } = useLive();
   const [d, err] = useApiData("/api/team/dashboard");
+  const [ov] = useApiData("/api/overview");   // enthält die echten Tagesverläufe der letzten 7 Tage
   const [pub, setPub] = useState(null);
   useEffect(() => { apiGet("/api/public-status").then(setPub).catch(() => {}); }, []);
   if (!live) return <HomeMessage eyebrow="Team" title="Team-Konsole">Nur im Live-Modus verfügbar (Anmeldung mit Discord nötig).</HomeMessage>;
@@ -3052,9 +3111,10 @@ function TeamConsole() {
       </div>
       <div style={{ fontSize: 15, color: C.muted, marginBottom: 20 }}>Verwalte, unterstütze und schütze unsere Community.</div>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 16 }}>
-        <HomeStat icon={Ticket} label="Offene Tickets" value={d.open_tickets} accent={C.pink || C.gold} />
+        <HomeStat icon={Ticket} label="Offene Tickets" value={d.open_tickets} accent={C.pink || C.gold} delta={ov?.open_tickets_delta_7d} spark={ov ? ov.trends?.tickets || [] : undefined} />
         <HomeStat icon={ShieldHalf} label="Im Dienst" value={d.on_duty} accent={C.cyan} />
-        <HomeStat icon={Gift} label="Aktive Giveaways" value={d.active_giveaways} accent={C.gold} />
+        <HomeStat icon={Gift} label="Aktive Giveaways" value={d.active_giveaways} accent={C.gold} delta={ov?.active_giveaways_delta_7d} spark={ov ? ov.trends?.giveaways || [] : undefined} />
+        <HomeStat icon={Shield} label="Moderationsfälle" value={d.mod_cases_7d ?? 0} accent={C.orange} sub="in den letzten 7 Tagen" />
         <HomeStat icon={Activity} label="Bot-Status" value={pub ? (online ? "Online" : "Offline") : "—"} accent={online ? C.green : C.muted} sub={pub ? `Laufzeit ${formatUptime(pub.uptime_seconds)}` : null} />
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16, marginBottom: 16 }}>
@@ -3068,7 +3128,7 @@ function TeamConsole() {
             <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 14, background: C.panelAlt, border: `1px solid ${C.border}`, borderLeft: `3px solid ${t.claimed_by ? C.green : C.gold}`, borderRadius: 12, padding: "14px 16px", marginBottom: 10 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontWeight: 600, fontSize: 15 }}>{t.subject || "Ticket"}</div>
-                <div style={{ fontSize: 12.5, color: C.muted, marginTop: 4 }}>{t.category || "Allgemein"} &nbsp;|&nbsp; {t.username} &nbsp;|&nbsp; {agoText(t.created_at)}{t.case_id ? ` | #${t.case_id}` : ""}{t.claimed_by ? " | übernommen" : ""}</div>
+                <div style={{ fontSize: 12.5, color: C.muted, marginTop: 4 }}>{t.category || "Allgemein"} &nbsp;|&nbsp; {t.username} &nbsp;|&nbsp; {agoText(t.created_at)}{t.case_id ? ` | #${t.case_id}` : ""}{ticketHandlerShort(t)}{t.team_called_at ? " | 📣 Team gerufen" : ""}</div>
               </div>
               <button onClick={() => goTo("tickets")} style={{ background: C.panel, border: `1px solid ${C.border}`, color: C.text, borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontSize: 13.5 }}>Öffnen</button>
             </div>
@@ -3077,6 +3137,7 @@ function TeamConsole() {
         <Panel style={{ padding: 22 }}>
           <div style={{ ...serifFont, fontWeight: 700, fontSize: 21, marginBottom: 4, display: "flex", alignItems: "center", gap: 10 }}><Sparkles size={21} color={C.gold} />Schnellzugriff</div>
           <div style={{ fontSize: 13, color: C.muted, marginBottom: 14 }}>Häufig genutzte Funktionen</div>
+          <LinkRow icon={Shield} title="Moderation" text="Warnungen, Kicks und Banns" onClick={() => goTo("moderation")} />
           <LinkRow icon={ScrollText} title="Audit Logs" text="Aktivitäten und Änderungen einsehen" onClick={() => goTo("logs")} />
           <LinkRow icon={Contact} title="Ausweise" text="Name, Beruf und Roblox-Nutzername" onClick={() => goTo("ausweise")} />
           {roleRank(role) >= 3 && <LinkRow icon={Settings} title="Server-Einstellungen" text="Konfiguration und Integrationen" onClick={() => goTo("settings")} />}
@@ -3473,7 +3534,165 @@ function MembersReadSection() {
   );
 }
 
+/* ---------------------------------------------------------
+   MODERATION: Warnen, Kicken, Bannen (Dashboard-Seite)
+   Rechte: Supporter sehen die Fälle, Moderatoren warnen/kicken/heben Verwarnungen auf, Admins und Inhaber bannen/entbannen.
+--------------------------------------------------------- */
+async function apiJson(path, body) {
+  const res = await fetch(`${API_BASE}${withGuild(path)}`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Das hat nicht geklappt (Fehler ${res.status}).`);
+  return data;
+}
+
+const fmtTs = (iso) => (iso ? new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z").toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }) : "—");
+const MOD_TYPES = { warn: ["Warnung", "⚠️"], kick: ["Kick", "👢"], ban: ["Bann", "🔨"], unban: ["Entbannung", "✅"] };
+const BAN_DURATIONS = [["", "Dauerhaft"], ["1h", "1 Stunde"], ["1d", "1 Tag"], ["7d", "7 Tage"], ["30d", "30 Tage"]];
+
+function ModerationSection() {
+  const { live, role } = useLive();
+  const { toast, confirm, prompt } = useDialog();
+  const rank = roleRank(role);
+  const [mods] = useApiData("/api/modules");
+  const [members] = useApiData("/api/members");
+  const [filter, setFilter] = useState("");
+  const [q, setQ] = useState("");
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ type: "warn", reason: "", duration: "", deleteDays: "0", rawId: "" });
+  const [target, setTarget] = useState(null);
+  const [search, setSearch] = useState("");
+
+  const load = () => apiGet(`/api/moderation/cases?type=${filter}&q=${encodeURIComponent(q.trim())}`).then((d) => { setData(d); setErr(null); }).catch((e) => setErr(String(e.message || e)));
+  useEffect(() => { if (!live) return; const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t); }, [live, filter, q]);
+
+  if (!live) return <HomeMessage eyebrow="Team" title="Moderation">Nur im Live-Modus verfügbar (Anmeldung mit Discord nötig).</HomeMessage>;
+  if (mods && mods.moderation && !mods.moderation.enabled) return <><SectionTitle eyebrow="Team" title="Moderation" /><ModuleOff name="Moderation" /></>;
+  if (err) return <HomeMessage eyebrow="Team" title="Moderation">Die Moderationsfälle konnten nicht geladen werden{err.includes("403") ? " (dafür fehlt dir die Berechtigung oder das Modul ist aus)" : ""}.</HomeMessage>;
+  if (!data) return <HomeMessage eyebrow="Team" title="Moderation">Lade…</HomeMessage>;
+
+  const canAct = rank >= 2, canBan = rank >= 3;
+  const types = canBan ? ["warn", "kick", "ban"] : ["warn", "kick"];
+  const matches = search.trim().length >= 2 && members ? members.filter((m) => (m.name || "").toLowerCase().includes(search.trim().toLowerCase())).slice(0, 6) : [];
+  const targetId = target ? String(target.id).split(":").pop() : form.rawId.trim();
+  const targetLabel = target ? target.name : form.rawId.trim() ? `ID ${form.rawId.trim()}` : "";
+
+  const submit = async () => {
+    const [label] = MOD_TYPES[form.type];
+    if (!targetId) return toast("Bitte eine Person auswählen oder eine Discord-ID eintragen.", "error");
+    if (form.reason.trim().length < 3) return toast("Bitte einen Grund angeben (mindestens 3 Zeichen).", "error");
+    const dur = form.type === "ban" ? (BAN_DURATIONS.find((d) => d[0] === form.duration) || BAN_DURATIONS[0])[1] : "";
+    const ok = await confirm(`${label} für ${targetLabel} wirklich ausführen?${form.type === "ban" ? ` Dauer: ${dur}.` : ""}`, { danger: form.type !== "warn", confirmLabel: label });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const body = { user_id: targetId, reason: form.reason };
+      if (form.type === "ban") { body.duration = form.duration; body.delete_days = parseInt(form.deleteDays, 10) || 0; }
+      const r = form.type === "ban" ? await apiJson("/api/moderation/ban", body)
+        : form.type === "kick" ? await apiJson("/api/moderation/kick", body)
+        : await apiJson("/api/moderation/warn", body);
+      toast(`${label} #${r.case.case_id} ausgeführt.${r.dm === false ? " Die Person konnte nicht per Direktnachricht informiert werden." : ""}`, "success");
+      setForm({ ...form, reason: "", rawId: "" }); setTarget(null); setSearch(""); load();
+    } catch (e) { toast(e.message, "error"); } finally { setBusy(false); }
+  };
+  const removeWarn = async (c) => {
+    if (!(await confirm(`Verwarnung #${c.case_id} für ${c.target_name} aufheben?`, { confirmLabel: "Aufheben" }))) return;
+    try { await apiPostQuery(`/api/moderation/warn/${c.case_id}/remove`, {}); toast("Verwarnung aufgehoben.", "success"); load(); } catch (e) { toast(e.message, "error"); }
+  };
+  const unban = async (c) => {
+    const reason = await prompt(`Grund für die Entbannung von ${c.target_name}:`, "Bann aufgehoben");
+    if (reason === null || reason === undefined) return;
+    try { await apiJson("/api/moderation/unban", { user_id: c.target_id, reason }); toast("Entbannt.", "success"); load(); } catch (e) { toast(e.message, "error"); }
+  };
+
+  const statusColor = (c) => (c.status === "aktiv" ? (c.type === "ban" ? C.red : C.orange) : c.status === "erledigt" ? C.green : C.muted);
+  const sum = data.summary;
+  return (
+    <>
+      <SectionTitle eyebrow="Team" title="Moderation" />
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14 }}>
+        <HomeStat icon={Shield} label="Aktive Warnungen" value={sum.active_warns} accent={C.orange} />
+        <HomeStat icon={Lock} label="Aktive Banns" value={sum.active_bans} accent={C.red} />
+        <HomeStat icon={ScrollText} label="Fälle (7 Tage)" value={sum.cases_7d} accent={C.gold} />
+      </div>
+
+      {canAct ? (
+        <Panel style={{ padding: 20, marginBottom: 16 }}>
+          <div style={{ ...serifFont, fontWeight: 700, fontSize: 19, marginBottom: 12 }}>Neue Maßnahme</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 }}>
+            <KiField label="Art">
+              <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} style={KI_INPUT_STYLE}>
+                {types.map((t) => <option key={t} value={t}>{MOD_TYPES[t][1]} {MOD_TYPES[t][0]}</option>)}
+              </select>
+            </KiField>
+            <KiField label="Person" hint={canBan ? "Suchen oder unten eine Discord-ID eintragen (z. B. für Personen, die nicht auf dem Server sind)." : "Mitglied suchen (mind. 2 Buchstaben)."}>
+              {target ? (
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", ...KI_INPUT_STYLE }}>
+                  <b>{target.name}</b><button onClick={() => { setTarget(null); setSearch(""); }} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}>ändern</button>
+                </div>
+              ) : (
+                <>
+                  <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name suchen…" style={KI_INPUT_STYLE} />
+                  {matches.map((m) => <button key={m.id} onClick={() => setTarget(m)} style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none", borderBottom: `1px solid ${C.border}`, color: C.text, padding: "7px 4px", cursor: "pointer", fontSize: 13.5 }}>{m.name} <span style={{ color: C.muted, fontSize: 12 }}>· {ROLE_LABEL[m.role] || m.role}</span></button>)}
+                  {canBan && <input value={form.rawId} inputMode="numeric" maxLength={20} onChange={(e) => setForm({ ...form, rawId: e.target.value.replace(/[^0-9]/g, "") })} placeholder="oder Discord-ID" style={{ ...KI_INPUT_STYLE, marginTop: 8 }} />}
+                </>
+              )}
+            </KiField>
+          </div>
+          {form.type === "ban" && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 }}>
+              <KiField label="Dauer"><select value={form.duration} onChange={(e) => setForm({ ...form, duration: e.target.value })} style={KI_INPUT_STYLE}>{BAN_DURATIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></KiField>
+              <KiField label="Nachrichten der Person löschen"><select value={form.deleteDays} onChange={(e) => setForm({ ...form, deleteDays: e.target.value })} style={KI_INPUT_STYLE}><option value="0">Keine</option><option value="1">Letzter Tag</option><option value="7">Letzte 7 Tage</option></select></KiField>
+            </div>
+          )}
+          <KiField label="Grund" hint="Wird der Person per Direktnachricht mitgeteilt und im Protokoll gespeichert.">
+            <textarea value={form.reason} maxLength={500} rows={2} onChange={(e) => setForm({ ...form, reason: e.target.value })} style={{ ...KI_INPUT_STYLE, resize: "vertical" }} />
+          </KiField>
+          <PrimaryBtn onClick={submit} disabled={busy}>{busy ? "Wird ausgeführt…" : `${MOD_TYPES[form.type][0]} ausführen`}</PrimaryBtn>
+        </Panel>
+      ) : (
+        <Panel style={{ padding: 14, marginBottom: 16, fontSize: 13, color: C.muted }}>Supporter sehen die Fälle. Warnen und Kicken dürfen Moderatoren, Bannen Admins und Inhaber.</Panel>
+      )}
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+        {[["", "Alle"], ["warn", "Warnungen"], ["kick", "Kicks"], ["ban", "Banns"], ["unban", "Entbannungen"]].map(([v, l]) => (
+          <button key={v} onClick={() => setFilter(v)} style={{ background: filter === v ? C.gold : C.panelAlt, border: `1px solid ${filter === v ? C.gold : C.border}`, color: filter === v ? "#fff" : C.text, borderRadius: 99, padding: "6px 14px", fontSize: 13, cursor: "pointer" }}>{l}</button>
+        ))}
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Person, ID oder Moderator…" style={{ ...KI_INPUT_STYLE, maxWidth: 280, marginLeft: "auto" }} />
+      </div>
+      <Panel style={{ padding: 0, overflowX: "auto" }}>
+        {data.cases.length === 0 ? <div style={{ padding: 18, fontSize: 13.5, color: C.muted }}>Keine Fälle gefunden.</div> : (
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
+            <thead><tr><Th>Fall</Th><Th>Art</Th><Th>Person</Th><Th>Moderator</Th><Th>Grund</Th><Th>Datum</Th><Th>Status</Th>{canAct && <Th align="right">Aktion</Th>}</tr></thead>
+            <tbody>
+              {data.cases.map((c) => (
+                <tr key={c.id}>
+                  <Td>#{c.case_id}</Td>
+                  <Td>{MOD_TYPES[c.type][1]} {MOD_TYPES[c.type][0]}</Td>
+                  <Td>{c.target_name}<div style={{ fontSize: 11, color: C.muted }}>{c.target_id}</div></Td>
+                  <Td>{c.moderator_name}</Td>
+                  <Td style={{ maxWidth: 260 }}><span title={c.reason} style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260 }}>{c.reason}</span></Td>
+                  <Td style={{ color: C.muted, fontSize: 12.5 }}>{fmtTs(c.created_at)}{c.expires_at && c.status === "aktiv" ? <div>bis {fmtTs(c.expires_at)}</div> : null}</Td>
+                  <Td><Badge color={statusColor(c)}>{c.status}</Badge></Td>
+                  {canAct && (
+                    <Td align="right">
+                      {c.type === "warn" && c.status === "aktiv" && <button onClick={() => removeWarn(c)} style={{ background: "none", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, padding: "4px 10px", fontSize: 12, cursor: "pointer" }}>Aufheben</button>}
+                      {c.type === "ban" && c.status === "aktiv" && canBan && <button onClick={() => unban(c)} style={{ background: "none", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, padding: "4px 10px", fontSize: 12, cursor: "pointer" }}>Entbannen</button>}
+                    </Td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+    </>
+  );
+}
+
 const SECTIONS = {
+  moderation: ModerationSection,
   mybank: MyBankSection, myshop: MyShopSection, mygiveaways: MyGiveawaysSection, members: MembersReadSection,
   dashboard: DashboardRouter, kennzahlen: DashboardSection, resident: ResidentHome, teamconsole: TeamConsole,
   mytickets: MyTicketsSection, myausweis: MyAusweisSection, bank: BankSection, shop: ShopSection, dienst: DienstSection,
