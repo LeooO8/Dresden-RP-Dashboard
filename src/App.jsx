@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, createContext, useContext } from "react";
+import React, { useState, useMemo, useEffect, useRef, useId, createContext, useContext } from "react";
+import { createPortal } from "react-dom";
 import {
   LayoutDashboard, Landmark, ShoppingBag, ShieldHalf, Gift, ScrollText,
   Settings, Users, BarChart3, Lock, Circle, ArrowUpRight, ArrowDownRight,
@@ -6,7 +7,7 @@ import {
   KeyRound, LogIn, ChevronRight, Activity, WifiOff, Wifi, Moon,
   Users2, ListChecks, Ticket, Bot as BotIcon, LayoutGrid, RefreshCw, Megaphone,
   CalendarDays, Building2, MapPin, MessageSquare, Bell, Sparkles, Contact,
-  User, Headphones, Shield, Crown, ArrowRight, Info, Database, ExternalLink
+  User, Headphones, Shield, Crown, ArrowRight, Info, Database, ExternalLink, Check, ChevronDown, Folder
 } from "lucide-react";
 
 /* ---------------------------------------------------------
@@ -309,21 +310,193 @@ const navForRole = (role) => (roleRank(role) >= 3 ? NAV : roleRank(role) >= 1 ? 
 /* ---------------------------------------------------------
    PRIMITIVES
 --------------------------------------------------------- */
+/* ---------------------------------------------------------
+   DISCORD-ÄHNLICHES DROPDOWN (wiederverwendbar)
+   options: [{ id, name }] · value: ID als Text · onChange(id) liefert die ID (leer = "Keine Auswahl")
+   Wird von ChannelSelect und CategorySelect verwendet und kann für weitere Auswahlen genutzt werden, z. B.
+   <DiscordSelect options={...} value={...} onChange={...} prefix="#" placeholder="Kanal wählen…" />
+   Eigenschaften: Suche (bei vielen Einträgen automatisch), Tastatur (Pfeile, Enter, Esc), Animation, Scrollliste.
+--------------------------------------------------------- */
+function highlightMatch(name, query) {
+  if (!query) return name;
+  const lower = name.toLowerCase();
+  if (lower.length !== name.length) return name;           // seltene Sonderzeichen: ohne Hervorhebung
+  const i = lower.indexOf(query);
+  if (i < 0) return name;
+  return <>{name.slice(0, i)}<mark className="ds-mark">{name.slice(i, i + query.length)}</mark>{name.slice(i + query.length)}</>;
+}
+
+const DS_MAX_ROWS = 300;   // so viele Treffer werden höchstens gezeichnet (die Suche grenzt weiter ein)
+
+function DiscordSelect({ options = [], value, onChange, placeholder = "Auswählen…", searchPlaceholder = "Suchen…", noneLabel = "Keine Auswahl",
+  prefix = "#", variant = "channel", search = "auto", loading = false, disabled = false, style }) {
+  const uid = useId();
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+  const searchRef = useRef(null);
+  const listRef = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const [pos, setPos] = useState(null);
+
+  const showSearch = search === true || (search === "auto" && options.length > 7);
+  const q = query.trim().toLowerCase();
+  const matches = useMemo(() => (q ? options.filter((o) => String(o.name).toLowerCase().includes(q)) : options), [options, q]);
+  const shown = matches.slice(0, DS_MAX_ROWS);
+  const rows = q ? shown : [{ id: "", none: true }, ...shown];
+  const selected = options.find((o) => String(o.id) === String(value));
+  const unknown = value && !selected && !loading;
+
+  // Menü öffnen/schließen (mit kurzer Ausblend-Animation)
+  useEffect(() => {
+    if (open) { setMounted(true); return undefined; }
+    if (!mounted) return undefined;
+    const t = setTimeout(() => setMounted(false), 130);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  const place = () => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const width = Math.min(Math.max(r.width, 260), vw - 16);
+    const left = Math.min(Math.max(8, r.left), Math.max(8, vw - width - 8));
+    const below = vh - r.bottom - 12, above = r.top - 12;
+    const up = below < 240 && above > below;
+    setPos({ left, width, up, top: up ? undefined : r.bottom + 6, bottom: up ? vh - r.top + 6 : undefined, maxH: Math.max(170, Math.min(380, up ? above : below)) });
+  };
+
+  useEffect(() => {
+    if (!open) return undefined;
+    place();
+    const onMove = () => place();
+    const onDown = (e) => {
+      if (triggerRef.current?.contains(e.target) || menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    window.addEventListener("resize", onMove);
+    window.addEventListener("scroll", onMove, true);
+    document.addEventListener("pointerdown", onDown);
+    return () => { window.removeEventListener("resize", onMove); window.removeEventListener("scroll", onMove, true); document.removeEventListener("pointerdown", onDown); };
+  }, [open]);
+
+  // beim Öffnen: Suche leeren, ausgewählten Eintrag markieren, Fokus setzen
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    const idx = selected ? 1 + options.findIndex((o) => String(o.id) === String(value)) : 0;
+    setActive(Math.min(idx, DS_MAX_ROWS));
+    const t = setTimeout(() => { (searchRef.current || menuRef.current)?.focus({ preventScroll: true }); }, 30);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  useEffect(() => { if (q) setActive(0); }, [q]);   // nur beim Tippen zum ersten Treffer springen (nicht beim Öffnen)
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.querySelector(`[data-idx="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active, open, mounted]);
+
+  const close = (refocus = true) => { setOpen(false); if (refocus) triggerRef.current?.focus({ preventScroll: true }); };
+  const act = Math.min(active, rows.length - 1);
+  const choose = (id) => { onChange(id); close(); };
+
+  const onMenuKey = (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, rows.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
+    else if (e.key === "Home") { e.preventDefault(); setActive(0); }
+    else if (e.key === "End") { e.preventDefault(); setActive(rows.length - 1); }
+    else if (e.key === "Enter") { e.preventDefault(); if (rows[act]) choose(rows[act].id); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === "Tab") setOpen(false);
+  };
+  const onTriggerKey = (e) => {
+    if (disabled) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(true); }
+  };
+
+  const isCat = variant === "category";
+  const markIcon = isCat ? <Folder size={14} /> : <span className="ds-hash">{prefix}</span>;
+  const listId = `${uid}-list`;
+
+  return (
+    <div style={{ position: "relative", display: "inline-block", minWidth: 190, verticalAlign: "middle", ...style }}>
+      <button
+        ref={triggerRef} type="button" className={`ds-trigger${open ? " open" : ""}`} disabled={disabled}
+        role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
+        onClick={() => !disabled && setOpen((o) => !o)} onKeyDown={onTriggerKey}
+      >
+        {selected ? (
+          <span className="ds-value">{markIcon}<span className={`ds-name${isCat ? " cat" : ""}`}>{selected.name}</span></span>
+        ) : unknown ? (
+          <span className="ds-value ds-muted" title={`ID ${value}`}>{markIcon}<span className="ds-name">Unbekannt (ID {String(value).slice(0, 8)}…)</span></span>
+        ) : (
+          <span className="ds-value ds-muted">{loading ? "Lade…" : placeholder}</span>
+        )}
+        <ChevronDown size={16} className="ds-chevron" />
+      </button>
+
+      {mounted && pos && createPortal(
+        <div
+          ref={menuRef} tabIndex={-1} className={`ds-menu${open ? "" : " closing"}${pos.up ? " up" : ""}`} onKeyDown={onMenuKey}
+          style={{ left: pos.left, width: pos.width, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxH }}
+        >
+          {showSearch && (
+            <div className="ds-search">
+              <Search size={14} />
+              <input
+                ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder} aria-controls={listId} autoComplete="off" spellCheck={false}
+              />
+              {query && <button type="button" className="ds-clear" aria-label="Suche leeren" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>×</button>}
+            </div>
+          )}
+          <div ref={listRef} id={listId} role="listbox" className="ds-list">
+            {loading && options.length === 0 && <div className="ds-empty">Lade…</div>}
+            {!loading && options.length === 0 && <div className="ds-empty">Keine Einträge vorhanden.</div>}
+            {rows.map((o, i) => {
+              if (o.none) {
+                return (
+                  <div key="__none" data-idx={i} role="option" aria-selected={!value} className={`ds-opt none${!value ? " sel" : ""}${act === i ? " act" : ""}`}
+                    onMouseEnter={() => setActive(i)} onClick={() => choose("")}>
+                    <span className="ds-name">{noneLabel}</span>{!value && <Check size={15} className="ds-check" />}
+                  </div>
+                );
+              }
+              const sel = String(o.id) === String(value);
+              return (
+                <div key={o.id} data-idx={i} role="option" aria-selected={sel} className={`ds-opt${sel ? " sel" : ""}${act === i ? " act" : ""}`}
+                  onMouseEnter={() => setActive(i)} onClick={() => choose(String(o.id))}>
+                  {markIcon}
+                  <span className={`ds-name${isCat ? " cat" : ""}`}>{highlightMatch(String(o.name), q)}</span>
+                  {sel && <Check size={15} className="ds-check" />}
+                </div>
+              );
+            })}
+            {q && matches.length === 0 && <div className="ds-empty">Keine Treffer für „{query.trim()}“.</div>}
+            {matches.length > DS_MAX_ROWS && <div className="ds-empty">{matches.length - DS_MAX_ROWS} weitere Treffer: Suche weiter eingrenzen.</div>}
+          </div>
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
+
 function ChannelSelect({ value, onChange, placeholder, style, disabled }) {
   const { live } = useLive();
-  const [channels, setChannels] = useState([]);
+  const [channels, setChannels] = useState(null);   // null = wird noch geladen
   useEffect(() => {
     if (!live) return;
-    apiGet("/api/guild-channels").then(setChannels).catch(() => {});
+    apiGet("/api/guild-channels").then(setChannels).catch(() => setChannels([]));
   }, [live]);
   return (
-    <select
-      value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}
-      style={{ background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 6, padding: "8px 10px", color: C.text, fontSize: 13, cursor: disabled ? "not-allowed" : "pointer", ...style }}
-    >
-      <option value="">{placeholder || "Kanal wählen…"}</option>
-      {channels.map((c) => <option key={c.id} value={c.id}># {c.name}</option>)}
-    </select>
+    <DiscordSelect
+      options={channels || []} loading={live && channels === null} value={value} onChange={onChange} disabled={disabled} style={style}
+      placeholder={placeholder || "Kanal wählen…"} searchPlaceholder="Kanal suchen…" noneLabel="Kein Kanal" prefix="#"
+    />
   );
 }
 
@@ -347,19 +520,16 @@ function RoleSelect({ value, onChange, placeholder, style, disabled }) {
 
 function CategorySelect({ value, onChange, placeholder, style, disabled }) {
   const { live } = useLive();
-  const [categories, setCategories] = useState([]);
+  const [categories, setCategories] = useState(null);   // null = wird noch geladen
   useEffect(() => {
     if (!live) return;
-    apiGet("/api/guild-categories").then(setCategories).catch(() => {});
+    apiGet("/api/guild-categories").then(setCategories).catch(() => setCategories([]));
   }, [live]);
   return (
-    <select
-      value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}
-      style={{ background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 6, padding: "8px 10px", color: C.text, fontSize: 13, cursor: disabled ? "not-allowed" : "pointer", ...style }}
-    >
-      <option value="">{placeholder || "Kategorie wählen…"}</option>
-      {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-    </select>
+    <DiscordSelect
+      options={categories || []} loading={live && categories === null} value={value} onChange={onChange} disabled={disabled} style={style}
+      placeholder={placeholder || "Kategorie wählen…"} searchPlaceholder="Kategorie suchen…" noneLabel="Keine Kategorie" variant="category"
+    />
   );
 }
 
@@ -4028,6 +4198,46 @@ export default function DiscordBotDashboard() {
         .app-main { flex: 1; min-width: 0; padding: 28px 32px; max-width: 1180px; }
 
         .nav-btn:not(.active):hover { background: ${C.panelAlt} !important; color: ${C.text} !important; }
+
+        /* Discord-ähnliches Dropdown (DiscordSelect) */
+        .ds-trigger { font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif, 'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji'; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; font: inherit; font-size: 13.5px; color: ${C.text};
+          background: ${C.panelAlt}; border: 1px solid ${C.border}; border-radius: 12px; padding: 10px 12px; cursor: pointer;
+          transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
+        .ds-trigger:hover:not(:disabled) { border-color: ${C.gold}88; background: #272336; }
+        .ds-trigger.open, .ds-trigger:focus-visible { outline: none; border-color: ${C.gold}; box-shadow: 0 0 0 3px ${C.gold}33; }
+        .ds-trigger:disabled { opacity: .55; cursor: not-allowed; }
+        .ds-chevron { flex-shrink: 0; color: ${C.muted}; transition: transform .18s ease; }
+        .ds-trigger.open .ds-chevron { transform: rotate(180deg); color: ${C.gold}; }
+        .ds-value { display: flex; align-items: center; gap: 8px; min-width: 0; }
+        .ds-muted { color: ${C.muted}; }
+        .ds-hash { color: ${C.muted}; font-weight: 600; font-size: 16px; line-height: 1; flex-shrink: 0; width: 14px; text-align: center; }
+        .ds-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-family: inherit; }
+        .ds-name.cat { text-transform: uppercase; letter-spacing: .04em; font-size: 12.5px; font-weight: 600; }
+        .ds-menu { font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif, 'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji'; position: fixed; z-index: 10000; display: flex; flex-direction: column; background: #1d1a29; border: 1px solid ${C.border}; border-radius: 14px;
+          box-shadow: 0 22px 50px rgba(0,0,0,.55), 0 0 0 1px ${C.gold}1a; padding: 8px; outline: none; transform-origin: top center; animation: dsIn .14s ease-out; }
+        .ds-menu.up { transform-origin: bottom center; }
+        .ds-menu.closing { animation: dsOut .12s ease-in forwards; pointer-events: none; }
+        @keyframes dsIn { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
+        @keyframes dsOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-4px) scale(.98); } }
+        .ds-search { display: flex; align-items: center; gap: 8px; padding: 0 10px; margin-bottom: 8px; background: #14111d; border: 1px solid ${C.border}; border-radius: 10px; color: ${C.muted}; }
+        .ds-search:focus-within { border-color: ${C.gold}99; }
+        .ds-search input { flex: 1; min-width: 0; background: transparent; border: none; outline: none; color: ${C.text}; font: inherit; font-size: 13.5px; padding: 9px 0; }
+        .ds-clear { background: none; border: none; color: ${C.muted}; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; }
+        .ds-clear:hover { color: ${C.text}; }
+        .ds-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: ${C.border} transparent; min-height: 0; }
+        .ds-list::-webkit-scrollbar { width: 8px; } .ds-list::-webkit-scrollbar-thumb { background: ${C.border}; border-radius: 99px; }
+        .ds-opt { position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; cursor: pointer; color: #cfcbdc; font-size: 13.5px; transition: background .1s ease, color .1s ease; }
+        .ds-opt.act { background: ${C.gold}1f; color: ${C.text}; }
+        .ds-opt.act .ds-hash { color: ${C.text}; }
+        .ds-opt.sel { background: linear-gradient(90deg, ${C.gold}38, ${C.cyan}1f); color: #fff; }
+        .ds-opt.sel::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 99px; background: linear-gradient(180deg, ${C.gold}, ${C.cyan}); }
+        .ds-opt.sel .ds-hash { color: ${C.gold}; }
+        .ds-opt.none { color: ${C.muted}; font-style: italic; }
+        .ds-opt.none.sel { font-style: normal; }
+        .ds-check { margin-left: auto; flex-shrink: 0; color: ${C.gold}; }
+        .ds-mark { background: ${C.gold}55; color: inherit; border-radius: 3px; padding: 0 1px; }
+        .ds-empty { padding: 14px 10px; font-size: 13px; color: ${C.muted}; text-align: center; }
+        @media (prefers-reduced-motion: reduce) { .ds-menu, .ds-menu.closing { animation: none; } .ds-trigger, .ds-chevron, .ds-opt { transition: none; } }
 
         .section-fade { animation: sectionFadeIn 0.22s ease-out; }
         @keyframes sectionFadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
