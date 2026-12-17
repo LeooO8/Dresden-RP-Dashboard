@@ -312,9 +312,12 @@ const navForRole = (role) => (roleRank(role) >= 3 ? NAV : roleRank(role) >= 1 ? 
 --------------------------------------------------------- */
 /* ---------------------------------------------------------
    DISCORD-ÄHNLICHES DROPDOWN (wiederverwendbar)
-   options: [{ id, name }] · value: ID als Text · onChange(id) liefert die ID (leer = "Keine Auswahl")
-   Wird von ChannelSelect und CategorySelect verwendet und kann für weitere Auswahlen genutzt werden, z. B.
-   <DiscordSelect options={...} value={...} onChange={...} prefix="#" placeholder="Kanal wählen…" />
+   options: [{ id, name, group?, color? }] · value: ID als Text · onChange(id) liefert die ID (leer = "Keine Auswahl")
+   - group:  Überschrift (z. B. Discord-Kategorie). Überschriften sind nur Orientierung: blass, nicht anklickbar, nicht per Tastatur anwählbar.
+   - color:  Farbe der Markierung (z. B. Rollenfarbe).
+   - variant: "channel" (#), "role" (@ in Rollenfarbe) oder "category" (Ordner).
+   Wird von ChannelSelect, RoleSelect und CategorySelect verwendet. Für weitere Auswahlen einfach direkt einsetzen:
+   <DiscordSelect options={...} value={...} onChange={...} variant="channel" placeholder="Kanal wählen…" />
    Eigenschaften: Suche (bei vielen Einträgen automatisch), Tastatur (Pfeile, Enter, Esc), Animation, Scrollliste.
 --------------------------------------------------------- */
 function highlightMatch(name, query) {
@@ -341,11 +344,32 @@ function DiscordSelect({ options = [], value, onChange, placeholder = "Auswähle
   const [active, setActive] = useState(0);
   const [pos, setPos] = useState(null);
 
+  const isCat = variant === "category";
+  const isRole = variant === "role";
   const showSearch = search === true || (search === "auto" && options.length > 7);
   const q = query.trim().toLowerCase();
   const matches = useMemo(() => (q ? options.filter((o) => String(o.name).toLowerCase().includes(q)) : options), [options, q]);
-  const shown = matches.slice(0, DS_MAX_ROWS);
-  const rows = q ? shown : [{ id: "", none: true }, ...shown];
+
+  // Zeilen: Überschriften (Kategorien) sind reine Orientierung, nur "Keine Auswahl" und die Einträge sind wählbar
+  const items = useMemo(() => {
+    const out = [];
+    if (!q) out.push({ kind: "none" });
+    let last;                    // Gruppe des vorherigen Eintrags (undefined = noch keiner)
+    let sawHeader = false;
+    for (const o of matches.slice(0, DS_MAX_ROWS)) {
+      const g = o.group ?? null;
+      if (g !== last) {
+        if (g !== null) { out.push({ kind: "header", name: g }); sawHeader = true; }
+        else if (sawHeader) out.push({ kind: "header", name: "Ohne Kategorie" });
+        last = g;
+      }
+      out.push({ kind: "opt", o });
+    }
+    return out;
+  }, [matches, q]);
+  const selectable = useMemo(() => items.filter((i) => i.kind !== "header"), [items]);
+  const idOf = (it) => (it.kind === "none" ? "" : String(it.o.id));
+
   const selected = options.find((o) => String(o.id) === String(value));
   const unknown = value && !selected && !loading;
 
@@ -387,28 +411,28 @@ function DiscordSelect({ options = [], value, onChange, placeholder = "Auswähle
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    const idx = selected ? 1 + options.findIndex((o) => String(o.id) === String(value)) : 0;
-    setActive(Math.min(idx, DS_MAX_ROWS));
+    const at = options.findIndex((o) => String(o.id) === String(value));
+    setActive(at >= 0 && at < DS_MAX_ROWS ? 1 + at : 0);     // 0 = "Keine Auswahl", danach die Einträge ohne Überschriften
     const t = setTimeout(() => { (searchRef.current || menuRef.current)?.focus({ preventScroll: true }); }, 30);
     return () => clearTimeout(t);
   }, [open]);
 
   useEffect(() => { if (q) setActive(0); }, [q]);   // nur beim Tippen zum ersten Treffer springen (nicht beim Öffnen)
+  const act = Math.min(active, selectable.length - 1);
   useEffect(() => {
     if (!open) return;
-    listRef.current?.querySelector(`[data-idx="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active, open, mounted]);
+    listRef.current?.querySelector(`[data-idx="${act}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [act, open, mounted]);
 
   const close = (refocus = true) => { setOpen(false); if (refocus) triggerRef.current?.focus({ preventScroll: true }); };
-  const act = Math.min(active, rows.length - 1);
   const choose = (id) => { onChange(id); close(); };
 
   const onMenuKey = (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, rows.length - 1)); }
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, selectable.length - 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
     else if (e.key === "Home") { e.preventDefault(); setActive(0); }
-    else if (e.key === "End") { e.preventDefault(); setActive(rows.length - 1); }
-    else if (e.key === "Enter") { e.preventDefault(); if (rows[act]) choose(rows[act].id); }
+    else if (e.key === "End") { e.preventDefault(); setActive(selectable.length - 1); }
+    else if (e.key === "Enter") { e.preventDefault(); if (selectable[act]) choose(idOf(selectable[act])); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === "Tab") setOpen(false);
   };
@@ -417,9 +441,11 @@ function DiscordSelect({ options = [], value, onChange, placeholder = "Auswähle
     if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(true); }
   };
 
-  const isCat = variant === "category";
-  const markIcon = isCat ? <Folder size={14} /> : <span className="ds-hash">{prefix}</span>;
+  const markFor = (o) => (isCat ? <Folder size={14} /> : isRole
+    ? <span className="ds-hash" style={o?.color ? { color: o.color } : undefined}>@</span>
+    : <span className="ds-hash">{prefix}</span>);
   const listId = `${uid}-list`;
+  let idx = -1;
 
   return (
     <div style={{ position: "relative", display: "inline-block", minWidth: 190, verticalAlign: "middle", ...style }}>
@@ -429,9 +455,9 @@ function DiscordSelect({ options = [], value, onChange, placeholder = "Auswähle
         onClick={() => !disabled && setOpen((o) => !o)} onKeyDown={onTriggerKey}
       >
         {selected ? (
-          <span className="ds-value">{markIcon}<span className={`ds-name${isCat ? " cat" : ""}`}>{selected.name}</span></span>
+          <span className="ds-value">{markFor(selected)}<span className={`ds-name${isCat ? " cat" : ""}`}>{selected.name}</span></span>
         ) : unknown ? (
-          <span className="ds-value ds-muted" title={`ID ${value}`}>{markIcon}<span className="ds-name">Unbekannt (ID {String(value).slice(0, 8)}…)</span></span>
+          <span className="ds-value ds-muted" title={`ID ${value}`}>{markFor(null)}<span className="ds-name">Unbekannt (ID {String(value).slice(0, 8)}…)</span></span>
         ) : (
           <span className="ds-value ds-muted">{loading ? "Lade…" : placeholder}</span>
         )}
@@ -456,8 +482,13 @@ function DiscordSelect({ options = [], value, onChange, placeholder = "Auswähle
           <div ref={listRef} id={listId} role="listbox" className="ds-list">
             {loading && options.length === 0 && <div className="ds-empty">Lade…</div>}
             {!loading && options.length === 0 && <div className="ds-empty">Keine Einträge vorhanden.</div>}
-            {rows.map((o, i) => {
-              if (o.none) {
+            {items.map((it, n) => {
+              if (it.kind === "header") {
+                return <div key={`h${n}`} className="ds-group" role="presentation" aria-hidden="true"><ChevronDown size={11} /><span>{it.name}</span></div>;
+              }
+              idx += 1;
+              const i = idx;
+              if (it.kind === "none") {
                 return (
                   <div key="__none" data-idx={i} role="option" aria-selected={!value} className={`ds-opt none${!value ? " sel" : ""}${act === i ? " act" : ""}`}
                     onMouseEnter={() => setActive(i)} onClick={() => choose("")}>
@@ -465,11 +496,12 @@ function DiscordSelect({ options = [], value, onChange, placeholder = "Auswähle
                   </div>
                 );
               }
+              const o = it.o;
               const sel = String(o.id) === String(value);
               return (
-                <div key={o.id} data-idx={i} role="option" aria-selected={sel} className={`ds-opt${sel ? " sel" : ""}${act === i ? " act" : ""}`}
-                  onMouseEnter={() => setActive(i)} onClick={() => choose(String(o.id))}>
-                  {markIcon}
+                <div key={o.id} data-idx={i} role="option" aria-selected={sel} aria-label={o.group ? `${o.name}, Kategorie ${o.group}` : String(o.name)}
+                  className={`ds-opt${sel ? " sel" : ""}${act === i ? " act" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => choose(String(o.id))}>
+                  {markFor(o)}
                   <span className={`ds-name${isCat ? " cat" : ""}`}>{highlightMatch(String(o.name), q)}</span>
                   {sel && <Check size={15} className="ds-check" />}
                 </div>
@@ -492,9 +524,11 @@ function ChannelSelect({ value, onChange, placeholder, style, disabled }) {
     if (!live) return;
     apiGet("/api/guild-channels").then(setChannels).catch(() => setChannels([]));
   }, [live]);
+  // Die Kategorie (falls vorhanden) wird als blasse Überschrift über ihren Kanälen gezeigt; ausgewählt werden nur Kanäle.
+  const options = useMemo(() => (channels || []).map((c) => ({ id: c.id, name: c.name, group: c.category ?? null })), [channels]);
   return (
     <DiscordSelect
-      options={channels || []} loading={live && channels === null} value={value} onChange={onChange} disabled={disabled} style={style}
+      options={options} loading={live && channels === null} value={value} onChange={onChange} disabled={disabled} style={style}
       placeholder={placeholder || "Kanal wählen…"} searchPlaceholder="Kanal suchen…" noneLabel="Kein Kanal" prefix="#"
     />
   );
@@ -502,19 +536,17 @@ function ChannelSelect({ value, onChange, placeholder, style, disabled }) {
 
 function RoleSelect({ value, onChange, placeholder, style, disabled }) {
   const { live } = useLive();
-  const [roles, setRoles] = useState([]);
+  const [roles, setRoles] = useState(null);   // null = wird noch geladen
   useEffect(() => {
     if (!live) return;
-    apiGet("/api/guild-roles").then(setRoles).catch(() => {});
+    apiGet("/api/guild-roles").then(setRoles).catch(() => setRoles([]));
   }, [live]);
+  const options = useMemo(() => (roles || []).map((r) => ({ id: r.id, name: r.name, color: r.color || null })), [roles]);
   return (
-    <select
-      value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}
-      style={{ background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 6, padding: "8px 10px", color: C.text, fontSize: 13, cursor: disabled ? "not-allowed" : "pointer", ...style }}
-    >
-      <option value="">{placeholder || "Rolle wählen…"}</option>
-      {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-    </select>
+    <DiscordSelect
+      options={options} loading={live && roles === null} value={value} onChange={onChange} disabled={disabled} style={style}
+      placeholder={placeholder || "Rolle wählen…"} searchPlaceholder="Rolle suchen…" noneLabel="Keine Rolle" variant="role"
+    />
   );
 }
 
@@ -4234,6 +4266,11 @@ export default function DiscordBotDashboard() {
         .ds-opt.sel .ds-hash { color: ${C.gold}; }
         .ds-opt.none { color: ${C.muted}; font-style: italic; }
         .ds-opt.none.sel { font-style: normal; }
+        .ds-group { display: flex; align-items: center; gap: 4px; padding: 14px 10px 5px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+          color: ${C.muted}; opacity: .5; cursor: default; user-select: none; pointer-events: none; }
+        .ds-group span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        .ds-group svg { flex-shrink: 0; }
+        @media (pointer: coarse) { .ds-opt { padding: 11px 10px; } .ds-trigger { padding: 12px; } }
         .ds-check { margin-left: auto; flex-shrink: 0; color: ${C.gold}; }
         .ds-mark { background: ${C.gold}55; color: inherit; border-radius: 3px; padding: 0 1px; }
         .ds-empty { padding: 14px 10px; font-size: 13px; color: ${C.muted}; text-align: center; }
