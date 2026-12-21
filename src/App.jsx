@@ -16,7 +16,7 @@ import {
    Solange die API nicht erreichbar ist, bleiben alle Bereiche
    mit den Beispieldaten unten voll funktionsfähig ("Demo-Modus").
 --------------------------------------------------------- */
-const API_BASE = "";
+const API_BASE = import.meta.env.VITE_API_BASE || "https://zbkmaxjvcg.apps.bot-hosting.cloud";
 
 // Mehrserver-Unterstützung: welcher Discord-Server gerade im Dashboard
 // ausgewählt ist. Wird von allen API-Aufrufen automatisch mitgeschickt.
